@@ -1,24 +1,106 @@
-<?php
+<?php /** @noinspection PhpPluralMixedCanBeReplacedWithArrayInspection */
 
 namespace Bayfront\Veil;
 
-use Bayfront\ArrayHelpers\Arr;
 use Bayfront\Sanitize\Sanitize;
-use Minifier\TinyMinify;
-use Parsedown;
+use InvalidArgumentException;
+use League\CommonMark\CommonMarkConverter;
+use League\CommonMark\Exception\CommonMarkException;
+use League\CommonMark\MarkdownConverter;
+use RuntimeException;
+use Stringable;
+use voku\helper\HtmlMin;
 
+/**
+ * A fast, lightweight, framework-agnostic PHP template engine.
+ *
+ * Templates are compiled in this order:
+ *
+ * 1. Comments are removed, and @use and @markdown files are included (recursively).
+ * 2. Sections are defined and placed.
+ * 3. Injectables are injected.
+ * 4. Conditional data blocks (@hasData, etc.) are evaluated.
+ * 5. Data values ({{key}}) are inserted.
+ *
+ * Data values are inserted last, and the result is never compiled again,
+ * so data values cannot contain template tags.
+ * @noinspection PhpUndefinedClassInspection
+ */
 class Veil
 {
 
-    private array $options;
+    /**
+     * Maximum depth that files may be included in other files, or sections placed in other sections.
+     */
+    public const int MAX_DEPTH = 50;
 
-    public function __construct(array $options)
+    /**
+     * Pattern for section and injectable names: letters, numbers, "_" and "-", with "." between them.
+     */
+    private const string NAME = '[\w\-]+(?:\.[\w\-]+)*';
+
+    /**
+     * Pattern for file paths: segments of letters, numbers, "_" and "-",
+     * separated by "/" or ".", with an optional leading "/".
+     */
+    private const string PATH = '\/?[\w\-]+(?:[.\/][\w\-]+)*';
+
+    /**
+     * Conditional data block tags, keyed by opening tag, with their closing tag as value.
+     */
+    private const array BLOCKS = [
+        'hasData' => 'endHasData',
+        'hasAnyData' => 'endHasAnyData',
+        'hasAllData' => 'endHasAllData',
+        'dataEquals' => 'endDataEquals',
+        'dataNotEquals' => 'endDataNotEquals'
+    ];
+
+    private string $base_path = '';
+
+    private string $file_extension = '.veil.php';
+
+    private ?MarkdownConverter $markdownConverter = null;
+
+    private ?HtmlMin $htmlMin = null;
+
+    /**
+     * Content added with inject(), keyed by type.
+     *
+     * @var array<string, list<array{content: string, priority: int}>>
+     */
+    private array $injectables = [
+        'css' => [],
+        'js' => [],
+        'head' => [],
+        'end_body' => []
+    ];
+
+    /**
+     * Options:
+     *
+     * - base_path (string): Path to template files. Any trailing slash is removed. Default: "" (filesystem root)
+     * - file_extension (string): Template file extension, starting with ".". Default: ".veil.php"
+     *
+     * @param array<string, mixed> $options
+     * @throws InvalidArgumentException If an option is not a string, or file_extension does not start with "."
+     */
+    public function __construct(array $options = [])
     {
 
-        $this->options = array_merge([
-            'base_path' => '', // No trailing slash
-            'file_extension' => '.veil.php' // Include dot
-        ], $options);
+        $base_path = $options['base_path'] ?? '';
+        $file_extension = $options['file_extension'] ?? $this->file_extension;
+
+        if (!is_string($base_path) || !is_string($file_extension)) {
+            throw new InvalidArgumentException('Options "base_path" and "file_extension" must be strings');
+        }
+
+        if (!str_starts_with($file_extension, '.')) {
+            throw new InvalidArgumentException('Option "file_extension" must start with "."');
+        }
+
+        $this->setBasePath($base_path);
+        $this->file_extension = $file_extension;
 
     }
 
@@ -29,48 +111,55 @@ class Veil
      */
     public function getBasePath(): string
     {
-        return $this->options['base_path'];
+        return $this->base_path;
     }
 
     /**
-     * Sets base path.
+     * Sets base path. Any trailing slash is removed.
      *
      * @param string $base_path
      * @return void
      */
     public function setBasePath(string $base_path): void
     {
-        $this->options['base_path'] = rtrim($base_path, '/');
+        $this->base_path = rtrim($base_path, '/');
     }
 
-    private array $injectables = [ // Assets injected via inject()
-        'css' => [],
-        'js' => [],
-        'head' => [],
-        'end_body' => []
-    ];
-
     /**
-     * Add injectable(s) by their respective types
+     * Add injectable(s) by their respective types.
      *
-     * In addition to the default injectable types, custom types can be added and used
+     * Default injectable types:
+     * - css: Wraps content into a CSS <link> element
+     * - js: Wraps content into a <script> element
+     * - head: Insert content into the <head> section
+     * - end_body: Insert content just before the </body> tag
+     *
+     * In addition to the default injectable types, custom types can be added and used.
+     * The URLs given for css and js are escaped. Content of other types is injected as-is.
+     * An @inject tag for a type with no content is removed.
      *
      * NOTE: If $content is an array, all injectables will share the same priority.
      *
-     * @param string $type
-     * @param array|string $content
-     * @param int $priority (Injectables of the same type will be injected in order of priority)
+     * @param string $type Letters, numbers, "_" and "-", with "." between them
+     * @param string|list<string> $content
+     * @param int $priority Injectables of the same type are injected in descending order of priority
+     * (higher numbers first). Injectables with equal priority are injected in the order they were added.
      * @return self
+     * @throws InvalidArgumentException If $type is not a valid name
      */
     public function inject(string $type, array|string $content, int $priority = 5): self
     {
 
-        foreach ((array)$content as $inject) {
+        if (1 !== preg_match('/^' . self::NAME . '$/', $type)) {
+            throw new InvalidArgumentException('Invalid injectable type: ' . $type);
+        }
 
+        foreach ((array)$content as $inject) {
             $this->injectables[$type][] = [
                 'content' => $inject,
                 'priority' => $priority
             ];
+
         }
 
         return $this;
@@ -78,33 +167,29 @@ class Veil
     }
 
     /**
-     * Get compiled HTML as a string
+     * Get compiled HTML as a string.
      *
      * @param string $html
-     * @param array $data (Data to pass to HTML)
-     * @param bool $minify (Minify compiled HTML?)
+     * @param array<mixed> $data Data to pass to HTML
+     * @param bool $minify Minify compiled HTML?
      * @return string
      * @throws FileNotFoundException
+     * @throws TemplateRecursionException
      */
     public function getHtml(string $html, array $data = [], bool $minify = false): string
     {
-
-        if (true === $minify) {
-            return $this->minify($this->_processTemplateTags($html, $data));
-        }
-
-        return $this->_processTemplateTags($html, $data);
-
+        return $this->compile($html, $data, $minify);
     }
 
     /**
-     * Echo compiled HTML
+     * Echo compiled HTML.
      *
      * @param string $html
-     * @param array $data (Data to pass to HTML)
-     * @param bool $minify (Minify compiled HTML?)
+     * @param array<mixed> $data Data to pass to HTML
+     * @param bool $minify Minify compiled HTML?
      * @return void
      * @throws FileNotFoundException
+     * @throws TemplateRecursionException
      */
     public function html(string $html, array $data = [], bool $minify = false): void
     {
@@ -112,37 +197,33 @@ class Veil
     }
 
     /**
-     * Get compiled template file as a string
+     * Get compiled template file as a string.
      *
-     * @param string $file (Path to file from base path, excluding file extension)
-     * @param array $data (Data to pass to view)
-     * @param bool $minify (Minify compiled HTML?)
+     * @param string $file Path to file from base path, excluding file extension
+     * @param array<mixed> $data Data to pass to view
+     * @param bool $minify Minify compiled HTML?
      * @return string
-     * @throws FileNotFoundException
+     * @throws FileNotFoundException If the file does not exist, or its path contains ".."
+     * @throws TemplateRecursionException
      */
     public function getView(string $file, array $data = [], bool $minify = false): string
     {
 
-        $filename = $this->options['base_path'] . '/' . ltrim($file, '/') . $this->options['file_extension'];
+        $cache = [];
 
-        $html = $this->_requireToVar($filename, $data);
-
-        if (true === $minify) {
-            return $this->minify($this->_processTemplateTags($html, $data));
-        }
-
-        return $this->_processTemplateTags($html, $data);
+        return $this->compile($this->loadFile($file, $data, $cache), $data, $minify, $cache);
 
     }
 
     /**
-     * Echo compiled template file
+     * Echo compiled template file.
      *
-     * @param string $file (Path to file from base path, excluding file extension)
-     * @param array $data (Data to pass to view)
-     * @param bool $minify (Minify compiled HTML?)
+     * @param string $file Path to file from base path, excluding file extension
+     * @param array<mixed> $data Data to pass to view
+     * @param bool $minify Minify compiled HTML?
      * @return void
-     * @throws FileNotFoundException
+     * @throws FileNotFoundException If the file does not exist, or its path contains ".."
+     * @throws TemplateRecursionException
      */
     public function view(string $file, array $data = [], bool $minify = false): void
     {
@@ -150,434 +231,463 @@ class Veil
     }
 
     /**
-     * Minify HTML
+     * Sets the Markdown converter used by markdown() and @markdown tags.
      *
-     * See: https://github.com/pfaciana/tiny-html-minifier
+     * See: https://github.com/thephpleague/commonmark
+     *
+     * If not set, a CommonMarkConverter is created with options:
+     * - `html_input` = 'strip'
+     * - `allow_unsafe_links` = false
+     * - `max_nesting_level` = 100
+     * - `max_delimiters_per_line` = 500
+     *
+     * @param MarkdownConverter $converter
+     * @return self
+     */
+    public function setMarkdownConverter(MarkdownConverter $converter): self
+    {
+        $this->markdownConverter = $converter;
+        return $this;
+    }
+
+    /**
+     * Sets the HtmlMin instance used by minify(), and when compiled HTML is minified.
+     *
+     * See: https://github.com/voku/HtmlMin
+     *
+     * If not set, an HtmlMin instance is created with `doRemoveOmittedHtmlTags` set to `false`.
+     *
+     * @param HtmlMin $htmlMin
+     * @return self
+     */
+    public function setHtmlMin(HtmlMin $htmlMin): self
+    {
+        $this->htmlMin = $htmlMin;
+        return $this;
+    }
+
+    /**
+     * Convert Markdown syntax to HTML, using the Markdown converter (see setMarkdownConverter()).
+     *
+     * Exceptions from the converter are caught and ignored, and the original Markdown is returned escaped.
+     *
+     * @param string $markdown
+     * @param bool $minify Minify compiled HTML?
+     * @return string
+     */
+    public function markdown(string $markdown, bool $minify = false): string
+    {
+
+        try {
+
+            $this->markdownConverter ??= new CommonMarkConverter([
+                'html_input' => 'strip',
+                'allow_unsafe_links' => false,
+                'max_nesting_level' => 100,
+                'max_delimiters_per_line' => 500
+            ]);
+
+            $html = $this->markdownConverter->convert($markdown)->getContent();
+
+        } catch (CommonMarkException) { // Fail silently
+            $html = $this->escape($markdown);
+        }
+
+        return $minify ? $this->minify($html) : $html;
+
+    }
+
+    /**
+     * Minify HTML, using the HtmlMin instance (see setHtmlMin()).
      *
      * @param string $html
      * @return string
      */
     public function minify(string $html): string
     {
-        return TinyMinify::html($html);
-    }
 
-    /**
-     * Convert Markdown syntax to HTML
-     *
-     * See: https://github.com/erusev/parsedown
-     *
-     * @param string $markdown
-     * @return string
-     */
-    public function markdown(string $markdown): string
-    {
-        $md = new Parsedown();
-        return $md->text($markdown);
-    }
-
-    /**
-     * Uses the output buffer to include a file to a variable
-     *
-     * NOTE: Do not include file extension, as this will search for *.veil.php and *.php files
-     *
-     * @param string $file
-     * @param mixed|null $data (Parameters passed to the required file
-     * @return string
-     * @throws FileNotFoundException
-     *
-     */
-    private function _requireToVar(string $file, /* @noinspection PhpUnusedParameterInspection */ mixed $data = NULL): string
-    {
-
-        if (file_exists($file)) {
-            ob_start();
-            require($file);
-            return ob_get_clean();
+        if (null === $this->htmlMin) {
+            $this->htmlMin = new HtmlMin();
+            $this->htmlMin->doRemoveOmittedHtmlTags(false);
         }
 
-        throw new FileNotFoundException('Unable to load view: ' . $file);
+        return $this->htmlMin->minify($html);
 
     }
 
-    /**
-     * Array of sections whose keys = name
-     * and value = content.
-     *
-     * NOTE:
-     * This array must be static to persist with the recursive calls
-     * in the _processTemplateTags method.
-     *
-     * @var array
+    /*
+     * |--------------------------------------------------------------------------
+     * | Compiling
+     * |--------------------------------------------------------------------------
      */
-    private static array $sections = [];
 
     /**
-     * Replaces template tags with their respective values
+     * Compile template tags into HTML.
      *
      * @param string $html
-     * @param array $data (Array of data to be passed as parameters)
+     * @param array<mixed> $data
+     * @param bool $minify
+     * @param array<string, string> $cache Output of files already loaded during this render, keyed by path
      * @return string
      * @throws FileNotFoundException
+     * @throws TemplateRecursionException
      */
-    private function _processTemplateTags(string $html, array $data): string
+    private function compile(string $html, array $data, bool $minify, array $cache = []): string
     {
 
-        // -------------------- Remove comments {{-- COMMENT —-}} --------------------
+        $html = $this->expandIncludes($html, $data, $cache, 0);
 
-        $html = preg_replace("/{{--(.*?)--}}/s", '', $html);
+        // Sections
 
-        // -------------------- Tag: @use: --------------------
+        $sections = [];
 
-        preg_match_all("/@use:\S+/", $html, $tags); // Any non-whitespace
+        $html = $this->replace('/@section:(' . self::NAME . ')(.*?)@endsection/s', function (array $match) use (&$sections): string {
+            $sections[$match[1]] = trim($match[2]);
+            return '';
+        }, $html);
 
-        if (!empty($tags[0])) { // If a tag was found
+        $html = $this->placeSections($html, $sections, 0);
 
-            foreach ($tags[0] as $tag) {
+        // Injectables
 
-                $use = explode(':', $tag, 2);
+        $html = $this->replace('/@inject:(' . self::NAME . ')/', fn(array $match): string => $this->getInjectable($match[1]), $html);
 
-                if (isset($use[1])) { // If valid @use syntax
+        // Conditional data blocks
 
-                    $file = $this->_requireToVar($this->options['base_path'] . '/' . ltrim($use[1], '/') . $this->options['file_extension'], $data);
+        foreach (self::BLOCKS as $open => $close) {
 
-                    $tag = str_replace('/', '\/', $tag); // Escape forward slashes
+            $html = $this->replace('/@' . $open . ':([^\r\n]*)\R(.*?)@' . $close . '/s', function (array $match) use ($open, $data): string {
+                return $this->isTrue($open, trim($match[1]), $data) ? $match[2] : '';
+            }, $html);
 
-                    $html = preg_replace("/" . $tag . "\b/i", $file, $html); // Replace tag
+        }
 
-                }
+        // Data values: {{key}}, {{!key}}, {{key||default}} and {{!key||default}}
+
+        $html = $this->replace('/{{(!?)([^{}|\r\n]+?)(?:\|\|([^{}\r\n]*?))?}}/', function (array $match) use ($data): string {
+
+            $value = $this->toString($this->getData($data, $match[2]));
+
+            if (null === $value && isset($match[3])) { // Default value: a data key, or a string
+                $value = $this->toString($this->getData($data, $match[3])) ?? $match[3];
             }
 
-            /*
-             * Keep looping until no more @use: tags exist (nested files)
-             */
-
-            $html = $this->_processTemplateTags($html, $data);
-
-        }
-
-        // -------------------- Tag: @section: --------------------
-
-        preg_match_all("/@section:(.*?)@endsection/s", $html, $tags);
-
-        if (!empty($tags[0])) { // If a tag was found
-
-            foreach ($tags[0] as $tag) {
-
-                $use = explode(':', $tag, 2);
-
-                if (isset($use[1])) { // If valid @section syntax
-
-                    $section = explode(PHP_EOL, $use[1], 2);
-
-                    if (isset($section[1])) {
-
-                        // Define a section (key = name, value = content
-                        self::$sections[$section[0]] = str_replace('@endsection', '', trim($section[1]));
-
-                        // Remove original tag from HTML source
-                        $html = str_replace($tag, '', $html);
-
-                    }
-
-                }
-
+            if (null === $value) { // Not in data: leave tag as-is
+                return $match[0];
             }
 
-        }
-
-        // Place content
-
-        foreach (self::$sections as $name => $content) {
-
-            $html = str_replace([
-                '?@place:' . $name,
-                '@place:' . $name
-            ], $content, $html);
-
-        }
-
-        // Remove unused optional ?@place tags
-
-        $html = preg_replace('/\?@place:\S+/', '', $html);
-
-        // -------------------- Tag: @markdown: --------------------
-
-        preg_match_all("/@markdown:\S+/", $html, $tags); // Any non-whitespace
-
-        if (!empty($tags[0])) { // If a tag was found
-
-            foreach ($tags[0] as $tag) {
-
-                $use = explode(':', $tag, 2);
-
-                if (isset($use[1])) { // If valid @markdown syntax
-
-                    $file = $this->_requireToVar($this->options['base_path'] . '/' . ltrim($use[1], '/') . $this->options['file_extension'], $data);
-
-                    $tag = str_replace('/', '\/', $tag); // Escape forward slashes
-
-                    $html = preg_replace("/" . $tag . "\b/i", $this->markdown($file), $html); // Replace tag
-
-                }
-            }
-
-            /*
-             * Keep looping until no more @use: tags exist (nested files)
-             */
-
-            $html = $this->_processTemplateTags($html, $data);
-
-        }
-
-        // -------------------- Tag: @inject: --------------------
-
-        foreach ($this->injectables as $type => $inject) {
-
-            $html = str_replace('@inject:' . $type, $this->_getInjectable($type), $html);
-
-        }
-
-        // -------------------- Insert parameters {{in.dot.notation}} --------------------
-
-        $dot_data = Arr::dot($data);
-
-        foreach ($dot_data as $k => $v) {
-
-            $html = str_replace([
-                '{{!' . $k . '}}', // Unfiltered
-                '{{' . $k . '}}'  // Escape variable to prevent XSS attacks
-            ], [
-                $v,
-                Sanitize::escape($v)
-            ],
-                $html
-            );
-
-        }
-
-        // -------------------- Replace with default --------------------
-
-        $html = preg_replace_callback("/{{(.*?)\|\|(.*?)}}/", function ($match) use ($dot_data, $html) {
-
-            $replace = Arr::get($dot_data, $match[1], Arr::get($dot_data, $match[2], $match[2])); // Attempt to get default from array before returning string
-
-            return str_replace([
-                $match[0], // Unfiltered
-                '{{!' . $match[1] . '||' . $match[2] . '}}'  // Escape variable to prevent XSS attacks
-            ], [
-                $replace,
-                Sanitize::escape($replace)
-            ],
-                $match[0]
-            );
+            return '!' === $match[1] ? $value : $this->escape($value);
 
         }, $html);
 
-        // ------------------------- Data tags -------------------------
+        $html = trim($html);
 
-        // @hasData
-
-        preg_match_all("/@hasData:(.*?)@endHasData/s", $html, $tags);
-
-        if (isset($tags[0]) && is_array($tags[0])) { // If a tag was found
-
-            foreach ($tags[0] as $tag) { // $tag = Entire block
-
-                $use = explode(':', $tag, 2);
-
-                if (isset($use[1])) { // If valid @hasData syntax
-
-
-
-                    $can = explode(PHP_EOL, $use[1], 2);
-
-                    if (isset($can[1])) {
-
-                        if (Arr::has($data, $can[0])) {
-                            $html = str_replace($tag, str_replace('@endHasData', '', $can[1]), $html);
-                        } else {
-                            $html = str_replace($tag, '', $html);
-                        }
-
-                    }
-
-                }
-
-            }
-
-        }
-
-        // @hasAnyData
-
-        preg_match_all("/@hasAnyData:(.*?)@endHasAnyData/s", $html, $tags);
-
-        if (isset($tags[0]) && is_array($tags[0])) { // If a tag was found
-
-            foreach ($tags[0] as $tag) { // $tag = Entire block
-
-                $use = explode(':', $tag, 2);
-
-                if (isset($use[1])) { // If valid @hasAnyData syntax
-
-                    $can = explode(PHP_EOL, $use[1], 2);
-
-                    if (isset($can[1])) {
-
-                        if (!empty(Arr::only(Arr::dot($data), explode('|', $can[0])))) {
-                            $html = str_replace($tag, str_replace('@endHasAnyData', '', $can[1]), $html);
-                        } else {
-                            $html = str_replace($tag, '', $html);
-                        }
-
-                    }
-
-                }
-
-            }
-
-        }
-
-        // @hasAllData
-
-        preg_match_all("/@hasAllData:(.*?)@endHasAllData/s", $html, $tags);
-
-        if (isset($tags[0]) && is_array($tags[0])) { // If a tag was found
-
-            foreach ($tags[0] as $tag) { // $tag = Entire block
-
-                $use = explode(':', $tag, 2);
-
-                if (isset($use[1])) { // If valid @hasAllData syntax
-
-                    $can = explode(PHP_EOL, $use[1], 2);
-
-                    if (isset($can[1])) {
-
-                        if (!Arr::isMissing(Arr::dot($data), explode('|', $can[0]))) {
-                            $html = str_replace($tag, str_replace('@endHasAllData', '', $can[1]), $html);
-                        } else {
-                            $html = str_replace($tag, '', $html);
-                        }
-
-                    }
-
-                }
-
-            }
-
-        }
-
-        // @dataEquals
-
-        preg_match_all("/@dataEquals:(.*?)@endDataEquals/s", $html, $tags);
-
-        if (isset($tags[0]) && is_array($tags[0])) { // If a tag was found
-
-            foreach ($tags[0] as $tag) { // $tag = Entire block
-
-                $use = explode(':', $tag, 2);
-
-                if (isset($use[1])) { // If valid @dataEquals syntax
-
-                    $can = explode(PHP_EOL, $use[1], 2);
-
-                    if (isset($can[1])) {
-
-                        $data_tag = explode('|', $can[0], 2);
-
-                        if (isset($data_tag[1])
-                            && Arr::has($data, $data_tag[0])
-                            && strval(Arr::get($data, $data_tag[0])) === $data_tag[1]) {
-                            $html = str_replace($tag, str_replace('@endDataEquals', '', $can[1]), $html);
-                        } else {
-                            $html = str_replace($tag, '', $html);
-                        }
-
-                    }
-
-                }
-
-            }
-
-        }
-
-        // @dataNotEquals
-
-        preg_match_all("/@dataNotEquals:(.*?)@endDataNotEquals/s", $html, $tags);
-
-        if (isset($tags[0]) && is_array($tags[0])) { // If a tag was found
-
-            foreach ($tags[0] as $tag) { // $tag = Entire block
-
-                $use = explode(':', $tag, 2);
-
-                if (isset($use[1])) { // If valid @dataEquals syntax
-
-                    $can = explode(PHP_EOL, $use[1], 2);
-
-                    if (isset($can[1])) {
-
-                        $data_tag = explode('|', $can[0], 2);
-
-                        if (!isset($data_tag[1])
-                            || !Arr::has($data, $data_tag[0])
-                            || strval(Arr::get($data, $data_tag[0])) !== $data_tag[1]) {
-                            $html = str_replace($tag, str_replace('@endDataNotEquals', '', $can[1]), $html);
-                        } else {
-                            $html = str_replace($tag, '', $html);
-                        }
-
-                    }
-
-                }
-
-            }
-
-        }
-
-        // -------------------- Trim --------------------
-
-        return trim($html);
+        return $minify ? $this->minify($html) : $html;
 
     }
 
     /**
-     * Returns a string of content to be injected to a view in descending order according to priority
+     * Remove comments and replace @use and @markdown tags with the contents of their files.
      *
-     * @param string $type
+     * @param string $html
+     * @param array<mixed> $data
+     * @param array<string, string> $cache
+     * @param int $depth
      * @return string
+     * @throws FileNotFoundException
+     * @throws TemplateRecursionException
+     * @noinspection PhpUndefinedClassInspection
      */
-    private function _getInjectable(string $type): string
+    private function expandIncludes(string $html, array $data, array &$cache, int $depth): string
     {
 
-        if (!isset($this->injectables[$type]) || empty($this->injectables[$type])) { // Nonexistent
-            return '';
+        if ($depth > self::MAX_DEPTH) {
+            throw new TemplateRecursionException('Files are nested deeper than the maximum depth of ' . self::MAX_DEPTH);
+        }
+
+        $html = $this->replace('/{{--.*?--}}/s', fn(): string => '', $html);
+
+        // Split into: [text, type, path, text, type, path, ..., text]
+
+        $parts = preg_split('/@(use|markdown):(' . self::PATH . ')/', $html, -1, PREG_SPLIT_DELIM_CAPTURE);
+
+        if (false === $parts) {
+            throw new RuntimeException('Unable to compile template: ' . preg_last_error_msg());
         }
 
         $return = '';
 
-        $injectables = Arr::multisort($this->injectables[$type], 'priority', true);
+        for ($i = 0, $count = count($parts); $i < $count; $i += 3) {
 
-        foreach ($injectables as $injectable) {
+            $return .= $parts[$i];
 
-            if ($type == 'css') {
-
-                $return .= '<link rel="stylesheet" href="' . $injectable['content'] . '" type="text/css" media="all" />' . "\n";
-
-            } else if ($type == 'js') {
-
-                $return .= '<script src="' . $injectable['content'] . '"></script>' . "\n";
-
-            } else {
-
-                $return .= $injectable['content'] . "\n";
-
+            if (!isset($parts[$i + 2])) {
+                break;
             }
+
+            $content = $this->loadFile($parts[$i + 2], $data, $cache);
+
+            if ('markdown' === $parts[$i + 1]) {
+                $content = $this->markdown($content);
+            }
+
+            $return .= $this->expandIncludes($content, $data, $cache, $depth + 1);
 
         }
 
         return $return;
+
+    }
+
+    /**
+     * Replace @place and ?@place tags with their section content.
+     * Undefined required sections are left as-is, and undefined optional sections are removed.
+     *
+     * @param string $html
+     * @param array<string, string> $sections
+     * @param int $depth
+     * @return string
+     * @throws TemplateRecursionException
+     */
+    private function placeSections(string $html, array $sections, int $depth): string
+    {
+
+        if ($depth > self::MAX_DEPTH) {
+            throw new TemplateRecursionException('Sections are nested deeper than the maximum depth of ' . self::MAX_DEPTH);
+        }
+
+        return $this->replace('/(\?)?@place:(' . self::NAME . ')/', function (array $match) use ($sections, $depth): string {
+
+            if (isset($sections[$match[2]])) {
+                return $this->placeSections($sections[$match[2]], $sections, $depth + 1);
+            }
+
+            return '?' === $match[1] ? '' : $match[0];
+
+        }, $html);
+
+    }
+
+    /**
+     * Is the condition of a conditional data block true?
+     *
+     * @param string $block Opening tag
+     * @param string $condition
+     * @param array<mixed> $data
+     * @return bool
+     */
+    private function isTrue(string $block, string $condition, array $data): bool
+    {
+
+        $keys = explode('|', $condition);
+
+        return match ($block) {
+            'hasData' => $this->hasData($data, $condition),
+            'hasAnyData' => array_any($keys, fn(string $key): bool => $this->hasData($data, $key)),
+            'hasAllData' => array_all($keys, fn(string $key): bool => $this->hasData($data, $key)),
+            'dataEquals' => $this->dataEquals($data, $condition),
+            'dataNotEquals' => !$this->dataEquals($data, $condition),
+            default => false
+        };
+
+    }
+
+    /**
+     * Does data contain a key in dot notation with a non-null value?
+     *
+     * @param array<mixed> $data
+     * @param string $key
+     * @return bool
+     */
+    private function hasData(array $data, string $key): bool
+    {
+        return null !== $this->getData($data, $key);
+    }
+
+    /**
+     * Does the string value of a data key equal a case-sensitive value?
+     *
+     * @param array<mixed> $data
+     * @param string $condition "key|value"
+     * @return bool
+     */
+    private function dataEquals(array $data, string $condition): bool
+    {
+
+        $parts = explode('|', $condition, 2);
+
+        return isset($parts[1]) && $this->toString($this->getData($data, $parts[0])) === $parts[1];
+
+    }
+
+    /**
+     * Get a data value using dot notation, or null if not existing.
+     *
+     * @param array<mixed> $data
+     * @param string $key
+     * @return mixed
+     */
+    private function getData(array $data, string $key): mixed
+    {
+
+        if (array_key_exists($key, $data)) {
+            return $data[$key];
+        }
+
+        foreach (explode('.', $key) as $segment) {
+
+            if (!is_array($data) || !array_key_exists($segment, $data)) {
+                return null;
+            }
+
+            $data = $data[$segment];
+
+        }
+
+        return $data;
+
+    }
+
+    /**
+     * Convert a data value to a string, or null if it cannot be output (null, arrays and non-Stringable objects).
+     *
+     * @param mixed $value
+     * @return string|null
+     */
+    private function toString(mixed $value): ?string
+    {
+
+        return match (true) {
+            is_string($value) => $value,
+            is_bool($value) => $value ? '1' : '',
+            is_int($value), is_float($value), $value instanceof Stringable => (string)$value,
+            default => null
+        };
+
+    }
+
+    /**
+     * Escape a string for output in HTML.
+     *
+     * @param string $value
+     * @return string
+     */
+    private function escape(string $value): string
+    {
+
+        $escaped = Sanitize::escape($value);
+
+        return is_string($escaped) ? $escaped : '';
+
+    }
+
+    /**
+     * Get the output of a template file, loading each file only once per render.
+     *
+     * @param string $file Path to file from base path, excluding file extension
+     * @param array<mixed> $data
+     * @param array<string, string> $cache
+     * @return string
+     * @throws FileNotFoundException
+     */
+    private function loadFile(string $file, array $data, array &$cache): string
+    {
+
+        $relative = ltrim($file, '/');
+
+        if ('' === $relative
+            || str_contains($relative, "\0")
+            || in_array('..', preg_split('/[\/\\\\]/', $relative) ?: [], true)) {
+            throw new FileNotFoundException('Invalid view path: ' . $file);
+        }
+
+        $path = $this->base_path . '/' . $relative . $this->file_extension;
+
+        if (isset($cache[$path])) {
+            return $cache[$path];
+        }
+
+        if (!is_file($path)) {
+            throw new FileNotFoundException('Unable to load view: ' . $relative);
+        }
+
+        return $cache[$path] = $this->requireToString($path, $data);
+
+    }
+
+    /**
+     * Require a file and return its output. The file can access the $data array.
+     *
+     * @param string $path
+     * @param array<mixed> $data
+     * @return string
+     */
+    private function requireToString(string $path, /* @noinspection PhpUnusedParameterInspection */ array $data): string
+    {
+
+        $level = ob_get_level();
+
+        ob_start();
+
+        try {
+            require $path;
+            return (string)ob_get_clean();
+        } finally {
+            while (ob_get_level() > $level) { // If the file threw, or left buffers open
+                ob_end_clean();
+            }
+        }
+
+    }
+
+    /**
+     * Returns a string of content to be injected, in descending order of priority.
+     *
+     * @param string $type
+     * @return string
+     */
+    private function getInjectable(string $type): string
+    {
+
+        $injectables = $this->injectables[$type] ?? [];
+
+        usort($injectables, fn(array $a, array $b): int => $b['priority'] <=> $a['priority']); // Stable
+
+        $return = '';
+
+        foreach ($injectables as $injectable) {
+
+            $return .= match ($type) {
+                'css' => '<link rel="stylesheet" href="' . $this->escape($injectable['content']) . '" type="text/css" media="all" />',
+                'js' => '<script src="' . $this->escape($injectable['content']) . '"></script>',
+                default => $injectable['content']
+            } . "\n";
+
+        }
+
+        return $return;
+
+    }
+
+    /**
+     * preg_replace_callback() which throws instead of returning null on failure.
+     *
+     * @param string $pattern
+     * @param callable(array<array-key, string>): string $callback
+     * @param string $subject
+     * @return string
+     * @throws RuntimeException If the regular expression fails (for example, by exceeding the backtrack limit)
+     */
+    private function replace(string $pattern, callable $callback, string $subject): string
+    {
+
+        $result = preg_replace_callback($pattern, $callback, $subject);
+
+        if (null === $result) {
+            throw new RuntimeException('Unable to compile template: ' . preg_last_error_msg());
+        }
+
+        return $result;
 
     }
 
