@@ -12,6 +12,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Fixed` for any bug fixes.
 - `Security` in case of vulnerabilities
 
+## [2.3.0] - 2026.12.07
+
+### Added
+
+- Added `TemplateRecursionException`, thrown when files or sections are nested deeper than the new
+`Veil::MAX_DEPTH` constant (`50`), such as a file which includes itself.
+- Sections may place other sections.
+- Added PHPUnit tests, PHPStan analysis and a GitHub Actions workflow.
+
+### Changed
+
+- Data values (`{{key}}`) are inserted last, and the result is never compiled again.
+- Sections are stored per render instead of statically, so they are no longer shared between renders or instances.
+- `@hasAnyData` and `@hasAllData` consider a key to exist if it has a non-`null` value, the same as `@hasData`.
+Keys whose value is an array now exist for `@hasAnyData` and `@hasAllData`.
+- File paths, section names and injectable types are limited to letters, numbers, `_`, `-`, `.` and (for paths) `/`
+and leading `../` segments, so a tag ends at the first other character, such as `<`.
+- Injectables with equal priority are injected in the order they were added.
+- The constructor's `$options` parameter is optional, and any trailing slash is removed from `base_path`.
+- Each file is loaded once per render.
+- `FileNotFoundException` messages contain the path relative to the base path instead of the full path.
+
+### Removed
+
+- Removed dependency on `bayfrontmedia/php-array-helpers`.
+
+### Fixed
+
+- Fixed included file content containing `$` or `\` (such as `$100`) being corrupted.
+- Fixed tags for files, sections or injectables with similar names (such as `nav` and `nav-mobile`) replacing each other.
+- Fixed `{{!key||default}}` not finding the key, and `@dataEquals` warning on array values.
+- Fixed `@section` and conditional data blocks not working with `\r\n` line endings.
+- Fixed output buffers left open when a view throws an exception.
+
+### Security
+
+- Fixed `{{key||default}}` outputting unescaped values.
+- Fixed data values being compiled as template tags (for example, `@use:` or `{{!key}}` in user input).
+- Fixed sections leaking between renders, including between users in long-running processes.
+- URLs injected with the `css` and `js` types are escaped.
+
 ## [2.2.1]- 2026.12.07
 
 ### Fixed
