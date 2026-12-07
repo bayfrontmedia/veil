@@ -79,7 +79,7 @@ class Veil
     /**
      * Options:
      *
-     * - base_path (string): Path to template files. Default: "" (filesystem root)
+     * - base_path (string): Path to template files. Any trailing slash is removed. Default: "" (filesystem root)
      * - file_extension (string): Template file extension, starting with ".". Default: ".veil.php"
      *
      * @param array<string, mixed> $options
@@ -128,7 +128,15 @@ class Veil
     /**
      * Add injectable(s) by their respective types.
      *
+     * Default injectable types:
+     * - css: Wraps content into a CSS <link> element
+     * - js: Wraps content into a <script> element
+     * - head: Insert content into the <head> section
+     * - end_body: Insert content just before the </body> tag
+     *
      * In addition to the default injectable types, custom types can be added and used.
+     * The URLs given for css and js are escaped. Content of other types is injected as-is.
+     * An @inject tag for a type with no content is removed.
      *
      * NOTE: If $content is an array, all injectables will share the same priority.
      *
