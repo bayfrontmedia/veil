@@ -29,7 +29,7 @@
   },
   "require": {
     "php": "^8.4",
-    "bayfrontmedia/php-sanitize": "^2.1",
+    "bayfrontmedia/php-sanitize": "^3.0",
     "erusev/parsedown": "^1.8",
     "pfaciana/tiny-html-minifier": "^3.0"
   },

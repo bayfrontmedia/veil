@@ -92,9 +92,10 @@ The following template tags can be used in HTML and view files:
 | <code>{{parameter.name&#124;&#124;default}}</code>  | Replaced with escaped value from the `$data` array in dot notation or default value if not existing [*](#note)         |
 | <code>{{!parameter.name&#124;&#124;default}}</code> | Replaced with unescaped (raw) value from the `$data` array in dot notation or default value if not existing [*](#note) |
 
-> ##### Note:
-> 
-> The default value can be either a plaintext string, or another key on the `$data` array in dot notation.
+#### Note:
+
+The default value in the related examples above can be either a plaintext string, 
+or another key on the `$data` array in dot notation.
 
 **Examples:**
 
@@ -246,9 +247,7 @@ Use `{{parameter.name}}` tags instead, which are escaped and never compiled.
 - [minify](#minify)
 - [markdown](#markdown)
 
-<hr />
-
-### getBasePath
+## getBasePath
 
 **Description:**
 
@@ -262,9 +261,7 @@ Returns base path.
 
 - (string)
 
-<hr />
-
-### setBasePath
+## setBasePath
 
 **Description:**
 
@@ -278,9 +275,7 @@ Sets base path. Any trailing slash is removed.
 
 - (void)
 
-<hr />
-
-### inject
+## inject
 
 **Description:**
 
@@ -326,9 +321,7 @@ Using the above example, whenever the `@inject:js` template tag appears, it will
 <script src="javascript-file.js"></script>
 ```
 
-<hr />
-
-### getHtml
+## getHtml
 
 **Description:**
 
@@ -367,9 +360,7 @@ try {
 }
 ```
 
-<hr />
-
-### html
+## html
 
 **Description:**
 
@@ -408,9 +399,7 @@ try {
 }
 ```
 
-<hr />
-
-### getView
+## getView
 
 **Description:**
 
@@ -447,9 +436,7 @@ try {
 }
 ```
 
-<hr />
-
-### view
+## view
 
 **Description:**
 
@@ -486,9 +473,7 @@ try {
 }
 ```
 
-<hr />
-
-### minify
+## minify
 
 **Description:**
 
@@ -511,9 +496,7 @@ It is recommended you test this with your HTML and views before using in product
 
 See [markdown](#markdown).
 
-<hr />
-
-### markdown
+## markdown
 
 **Description:**
 

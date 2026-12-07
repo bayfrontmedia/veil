@@ -1,4 +1,4 @@
-<?php
+<?php /** @noinspection PhpPluralMixedCanBeReplacedWithArrayInspection */
 
 namespace Bayfront\Veil;
 
@@ -22,6 +22,7 @@ use Stringable;
  *
  * Data values are inserted last, and the result is never compiled again,
  * so data values cannot contain template tags.
+ * @noinspection PhpUndefinedClassInspection
  */
 class Veil
 {
@@ -243,7 +244,7 @@ class Veil
 
         $this->parsedown ??= new Parsedown();
 
-        return (string)$this->parsedown->text($markdown);
+        return $this->parsedown->text($markdown);
 
     }
 
@@ -328,6 +329,7 @@ class Veil
      * @return string
      * @throws FileNotFoundException
      * @throws TemplateRecursionException
+     * @noinspection PhpUndefinedClassInspection
      */
     private function expandIncludes(string $html, array $data, array &$cache, int $depth): string
     {
