@@ -2,15 +2,19 @@
 
 A fast, lightweight, framework-agnostic PHP template engine.
 
-Although there are some respectable, well-known PHP template engines available, most of them can be extremely complex and include a great deal of customized syntax to learn.
-In addition, using proprietary libraries to perform simple functions and iterations can introduce unnecessary complexity and overhead, especially since PHP is a templating language in and of itself.
+Although there are some respectable, well-known PHP template engines available, 
+most of them can be extremely complex and include a great deal of customized syntax to learn.
+In addition, using proprietary libraries to perform simple functions and iterations can introduce 
+unnecessary complexity and overhead, especially since PHP is a templating language in and of itself.
 
-While it may not be suitable for every outlying case, Veil has been created to provide minimal and rapid template language functionality, including template inheritance, in a simple framework-agnostic library.
+While it may not be suitable for every outlying case, Veil has been created to provide minimal 
+and rapid template language functionality, including template inheritance, in a simple framework-agnostic library.
 
 - [License](#license)
 - [Author](#author)
 - [Requirements](#requirements)
 - [Installation](#installation)
+- [Tests](#tests)
 - [Usage](#usage)
 
 ## License
@@ -26,12 +30,20 @@ This project is open source and available under the [MIT License](LICENSE).
 
 ## Requirements
 
-- PHP `^8.0` (Tested up to `8.4`)
+- PHP `^8.0` (Tested up to `8.5`)
 
 ## Installation
 
-```
+```shell
 composer require bayfrontmedia/veil
+```
+
+## Tests
+
+```shell
+composer install
+composer test
+composer analyse
 ```
 
 ## Usage
@@ -40,17 +52,19 @@ composer require bayfrontmedia/veil
 
 Default configuration:
 
-```
+```php
 use Bayfront\Veil\FileNotFoundException;
 use Bayfront\Veil\Veil;
 
 $options = [
-    'base_path' => '', // Path to template files (no trailing slash)
+    'base_path' => '', // Path to template files (any trailing slash is removed)
     'file_extension' => '.veil.php' // Template file extensions (starting with ".")
 ];
 
 $veil = new Veil($options);
 ```
+
+The `$options` parameter is optional.
 
 ### Working with content
 
@@ -80,9 +94,20 @@ The following template tags can be used in HTML and view files:
 | <code>{{parameter.name&#124;&#124;default}}</code>  | Replaced with escaped value from the `$data` array in dot notation or default value if not existing [*](#note)         |
 | <code>{{!parameter.name&#124;&#124;default}}</code> | Replaced with unescaped (raw) value from the `$data` array in dot notation or default value if not existing [*](#note) |
 
-> ##### Note:
-> 
-> The default value can be either a plaintext string, or another key on the `$data` array in dot notation.
+#### Note:
+The default value can be either a plaintext string, or another key on the `$data` array in dot notation.
+
+File paths, section names and injectable types may contain letters, numbers, `_`, `-` and `.`, 
+and file paths may also contain `/` (including leading `../` segments).
+A tag ends at the first other character, so tags can be followed directly by HTML or punctuation, such as `<p>@use:nav</p>`.
+
+A data key exists if it has a non-`null` value. This applies to all conditional data blocks and default values.
+
+Data values are inserted after all other template tags are compiled, and are never compiled again,
+so template tags inside data values are output as text.
+
+Files may be nested up to `Veil::MAX_DEPTH` (`50`) levels deep, and sections placed in other sections up to the same depth.
+Deeper nesting, such as a file which includes itself, throws a `Bayfront\Veil\TemplateRecursionException`.
 
 **Examples:**
 
@@ -180,6 +205,8 @@ then placed in `layouts/default`.
 
 In addition, an optional `end_body` section is placed before the closing `body` tag.
 
+Sections may also place other sections. Sections are only available within the render in which they are defined.
+
 #### Raw PHP
 
 View files can directly access the `$data` array in raw PHP.
@@ -221,7 +248,7 @@ Returns base path.
 
 **Description:**
 
-Sets base path.
+Sets base path. Any trailing slash is removed.
 
 **Parameters:**
 
@@ -247,6 +274,7 @@ Default injectable types to use in your templates include:
 - `end_body`: Insert content just before the `</body>` tag
 
 In addition to the default injectable types, custom types can be added and used.
+The URLs given for `css` and `js` are escaped. Content of other types is injected as-is.
 
 **NOTE:** If `$content` is an array, all injectables will share the same priority.
 
@@ -254,7 +282,7 @@ In addition to the default injectable types, custom types can be added and used.
 
 - `$type` (string)
 - `$content` (string|array)
-- `$priority = 5` (int): Injectables of the same type will be injected in order of priority
+- `$priority = 5` (int): Injectables of the same type are injected in descending order of priority (higher numbers first). Injectables with equal priority are injected in the order they were added.
 
 **Returns:**
 
@@ -293,10 +321,11 @@ Get compiled HTML as a string.
 **Throws:**
 
 - `Bayfront\Veil\FileNotFoundException`
+- `Bayfront\Veil\TemplateRecursionException`
 
 **Example:**
 
-```
+```php
 $html = 'Hello, {{name}}! Please visit: <a href="https://www.example.com">example.com</a>.';
 
 try {
@@ -333,10 +362,11 @@ Echo compiled HTML.
 **Throws:**
 
 - `Bayfront\Veil\FileNotFoundException`
+- `Bayfront\Veil\TemplateRecursionException`
 
 **Example:**
 
-```
+```html
 $html = 'Hello, {{name}}! Please visit: <a href="https://www.example.com">example.com</a>.';
 
 try {
@@ -373,10 +403,11 @@ Get compiled template file as a string.
 **Throws:**
 
 - `Bayfront\Veil\FileNotFoundException`
+- `Bayfront\Veil\TemplateRecursionException`
 
 **Example:**
 
-```
+```html
 try {
 
     $html = $veil->getView('/path/to/file', ['name' => 'John']);
@@ -411,10 +442,11 @@ Echo compiled template file.
 **Throws:**
 
 - `Bayfront\Veil\FileNotFoundException`
+- `Bayfront\Veil\TemplateRecursionException`
 
 **Example:**
 
-```
+```html
 try {
 
     $veil->view('/path/to/file', ['name' => 'John']);
@@ -475,7 +507,7 @@ Currently, Veil uses [Parsedown](https://github.com/erusev/parsedown) for this m
 
 Convert a view file containing markdown to minified HTML:
 
-```
+```html
 try {
 
     $md = $veil->getView('path/to/markdown');
