@@ -19,6 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added `TemplateRecursionException`, thrown when files or sections are nested deeper than the new
 `Veil::MAX_DEPTH` constant (`50`), such as a file which includes itself.
 - Sections may place other sections.
+- Added `setMarkdownConverter()` and `setHtmlMin()` methods, to configure Markdown conversion
+(including `@markdown` tags) and minification (including the `$minify` parameter of `getHtml()` and `getView()`).
+- Added optional `$minify` parameter to `markdown()`.
 - Added PHPUnit tests, PHPStan analysis and a GitHub Actions workflow.
 
 ### Changed
@@ -36,11 +39,17 @@ so a tag ends at the first other character, such as `<`.
 - The constructor's `$options` parameter is optional, is validated, and removes any trailing slash from `base_path`.
 - Each file is loaded once per render.
 - `FileNotFoundException` messages contain the path relative to the base path instead of the full path.
-- Updated `erusev/parsedown` to `^1.8` and limited `pfaciana/tiny-html-minifier` to `^3.0`.
+- Updated `bayfrontmedia/php-sanitize` to `^3.0`.
+- `markdown()` and `@markdown` tags use `league/commonmark` instead of `erusev/parsedown`.
+By default, raw HTML and unsafe links (such as `javascript:`) are removed from the output.
+To allow raw HTML in trusted Markdown, set a converter with `html_input` set to `allow` using `setMarkdownConverter()`.
+If the converter throws an exception, the original Markdown is returned escaped.
+- `minify()` uses `voku/html-min` instead of `pfaciana/tiny-html-minifier`.
+Minified output may differ, for example by leaving out attribute quotes. Optional closing tags (such as `</body>`) are kept.
 
 ### Removed
 
-- Removed dependency on `bayfrontmedia/php-array-helpers`.
+- Removed dependencies on `bayfrontmedia/php-array-helpers`, `erusev/parsedown` and `pfaciana/tiny-html-minifier`.
 
 ### Fixed
 

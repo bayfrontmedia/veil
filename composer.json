@@ -30,8 +30,8 @@
   "require": {
     "php": "^8.4",
     "bayfrontmedia/php-sanitize": "^3.0",
-    "erusev/parsedown": "^1.8",
-    "pfaciana/tiny-html-minifier": "^3.0"
+    "league/commonmark": "^2.10",
+    "voku/html-min": "^5.0"
   },
   "require-dev": {
     "phpstan/phpstan": "^2.0",

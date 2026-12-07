@@ -6,9 +6,15 @@ use Bayfront\Veil\FileNotFoundException;
 use Bayfront\Veil\TemplateRecursionException;
 use Bayfront\Veil\Veil;
 use InvalidArgumentException;
+use League\CommonMark\CommonMarkConverter;
+use League\CommonMark\Environment\Environment;
+use League\CommonMark\Exception\UnexpectedEncodingException;
+use League\CommonMark\MarkdownConverter;
+use League\CommonMark\Output\RenderedContentInterface;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 use Stringable;
+use voku\helper\HtmlMin;
 
 class VeilTestStringable implements Stringable
 {
@@ -16,6 +22,21 @@ class VeilTestStringable implements Stringable
     public function __toString(): string
     {
         return 'stringable';
+    }
+
+}
+
+class VeilTestThrowingConverter extends MarkdownConverter
+{
+
+    public function __construct()
+    {
+        parent::__construct(new Environment());
+    }
+
+    public function convert(string $input): RenderedContentInterface
+    {
+        throw new UnexpectedEncodingException('Invalid');
     }
 
 }
@@ -393,7 +414,39 @@ class VeilTest extends TestCase
 
     public function testMarkdown(): void
     {
-        $this->assertSame('<p><strong>bold</strong></p>', $this->veil->markdown('**bold**'));
+        $this->assertSame("<p><strong>bold</strong></p>\n", $this->veil->markdown('**bold**'));
+    }
+
+    public function testMarkdownStripsHtmlAndUnsafeLinks(): void
+    {
+        $this->assertSame("\n<p>a</p>\n<p><a>x</a></p>\n", $this->veil->markdown("<div>raw</div>\n\na\n\n[x](javascript:alert(1))"));
+    }
+
+    public function testMarkdownMinify(): void
+    {
+        $this->assertSame('<h1>Title</h1> <p>Text</p>', $this->veil->markdown("# Title\n\nText", true));
+    }
+
+    public function testMarkdownFallbackIsEscaped(): void
+    {
+        $this->assertSame('&lt;b&gt;**x**&lt;/b&gt;', $this->veil->setMarkdownConverter(new VeilTestThrowingConverter())->markdown('<b>**x**</b>'));
+    }
+
+    public function testMinifyKeepsOptionalClosingTags(): void
+    {
+        $this->assertSame('<html><body><p>Text</p> </body></html>', $this->veil->minify("<html>\n<body>\n<p>Text</p>\n</body>\n</html>"));
+    }
+
+    public function testMarkdownCustomConverter(): void
+    {
+
+        $this->file('content', "<div>raw</div>\n\n**{{name}}**");
+
+        $this->veil->setMarkdownConverter(new CommonMarkConverter(['html_input' => 'allow']));
+
+        $this->assertSame("<div>raw</div>\n", $this->veil->markdown('<div>raw</div>'));
+        $this->assertSame("<div>raw</div>\n<p><strong>John</strong></p>", $this->veil->getHtml('@markdown:content', ['name' => 'John']));
+
     }
 
     // -------------------- Minify --------------------
@@ -401,8 +454,21 @@ class VeilTest extends TestCase
     public function testMinify(): void
     {
 
-        $this->assertSame('<div> <p>Text</p> </div>', $this->veil->minify("<div>\n    <p>Text</p>\n</div>"));
-        $this->assertSame('<div> <p>John</p> </div>', $this->veil->getHtml("<div>\n    <p>{{name}}</p>\n</div>", ['name' => 'John'], true));
+        $this->assertSame('<div><p>Text</p> </div>', $this->veil->minify("<div>\n    <p>Text</p>\n</div>"));
+        $this->assertSame('<div><p>John</p> </div>', $this->veil->getHtml("<div>\n    <p>{{name}}</p>\n</div>", ['name' => 'John'], true));
+
+    }
+
+    public function testMinifyCustomInstance(): void
+    {
+
+        $htmlMin = new HtmlMin();
+        $htmlMin->doRemoveOmittedHtmlTags(false);
+
+        $this->veil->setHtmlMin($htmlMin);
+
+        $this->assertSame('<p> Text </p>', $this->veil->minify("<p>\n    Text\n</p>"));
+        $this->assertSame('<p> John </p>', $this->veil->getHtml("<p>\n    {{name}}\n</p>", ['name' => 'John'], true));
 
     }
 

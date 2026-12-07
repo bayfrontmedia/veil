@@ -4,10 +4,12 @@ namespace Bayfront\Veil;
 
 use Bayfront\Sanitize\Sanitize;
 use InvalidArgumentException;
-use Minifier\TinyMinify;
-use Parsedown;
+use League\CommonMark\CommonMarkConverter;
+use League\CommonMark\Exception\CommonMarkException;
+use League\CommonMark\MarkdownConverter;
 use RuntimeException;
 use Stringable;
+use voku\helper\HtmlMin;
 
 /**
  * A fast, lightweight, framework-agnostic PHP template engine.
@@ -58,7 +60,9 @@ class Veil
 
     private string $file_extension = '.veil.php';
 
-    private ?Parsedown $parsedown = null;
+    private ?MarkdownConverter $markdownConverter = null;
+
+    private ?HtmlMin $htmlMin = null;
 
     /**
      * Content added with inject(), keyed by type.
@@ -219,32 +223,87 @@ class Veil
     }
 
     /**
-     * Minify HTML.
+     * Sets the Markdown converter used by markdown() and @markdown tags.
      *
-     * See: https://github.com/pfaciana/tiny-html-minifier
+     * See: https://github.com/thephpleague/commonmark
+     *
+     * If not set, a CommonMarkConverter is created with options:
+     * - `html_input` = 'strip'
+     * - `allow_unsafe_links` = false
+     * - `max_nesting_level` = 100
+     * - `max_delimiters_per_line` = 500
+     *
+     * @param MarkdownConverter $converter
+     * @return self
+     */
+    public function setMarkdownConverter(MarkdownConverter $converter): self
+    {
+        $this->markdownConverter = $converter;
+        return $this;
+    }
+
+    /**
+     * Sets the HtmlMin instance used by minify(), and when compiled HTML is minified.
+     *
+     * See: https://github.com/voku/HtmlMin
+     *
+     * If not set, an HtmlMin instance is created with `doRemoveOmittedHtmlTags` set to `false`.
+     *
+     * @param HtmlMin $htmlMin
+     * @return self
+     */
+    public function setHtmlMin(HtmlMin $htmlMin): self
+    {
+        $this->htmlMin = $htmlMin;
+        return $this;
+    }
+
+    /**
+     * Convert Markdown syntax to HTML, using the Markdown converter (see setMarkdownConverter()).
+     *
+     * Exceptions from the converter are caught and ignored, and the original Markdown is returned escaped.
+     *
+     * @param string $markdown
+     * @param bool $minify Minify compiled HTML?
+     * @return string
+     */
+    public function markdown(string $markdown, bool $minify = false): string
+    {
+
+        try {
+
+            $this->markdownConverter ??= new CommonMarkConverter([
+                'html_input' => 'strip',
+                'allow_unsafe_links' => false,
+                'max_nesting_level' => 100,
+                'max_delimiters_per_line' => 500
+            ]);
+
+            $html = $this->markdownConverter->convert($markdown)->getContent();
+
+        } catch (CommonMarkException) { // Fail silently
+            $html = $this->escape($markdown);
+        }
+
+        return $minify ? $this->minify($html) : $html;
+
+    }
+
+    /**
+     * Minify HTML, using the HtmlMin instance (see setHtmlMin()).
      *
      * @param string $html
      * @return string
      */
     public function minify(string $html): string
     {
-        return TinyMinify::html($html);
-    }
 
-    /**
-     * Convert Markdown syntax to HTML.
-     *
-     * See: https://github.com/erusev/parsedown
-     *
-     * @param string $markdown
-     * @return string
-     */
-    public function markdown(string $markdown): string
-    {
+        if (null === $this->htmlMin) {
+            $this->htmlMin = new HtmlMin();
+            $this->htmlMin->doRemoveOmittedHtmlTags(false);
+        }
 
-        $this->parsedown ??= new Parsedown();
-
-        return $this->parsedown->text($markdown);
+        return $this->htmlMin->minify($html);
 
     }
 

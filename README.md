@@ -239,13 +239,15 @@ Use `{{parameter.name}}` tags instead, which are escaped and never compiled.
 
 - [getBasePath](#getbasepath)
 - [setBasePath](#setbasepath)
+- [setMarkdownConverter](#setmarkdownconverter)
+- [setHtmlMin](#sethtmlmin)
 - [inject](#inject)
 - [getHtml](#gethtml)
 - [html](#html)
 - [getView](#getview)
 - [view](#view)
-- [minify](#minify)
 - [markdown](#markdown)
+- [minify](#minify)
 
 ## getBasePath
 
@@ -274,6 +276,69 @@ Sets base path. Any trailing slash is removed.
 **Returns:**
 
 - (void)
+
+## setMarkdownConverter
+
+**Description:**
+
+Sets the Markdown converter used by [markdown](#markdown) and `@markdown` tags.
+
+Veil uses [CommonMark](https://github.com/thephpleague/commonmark) to convert Markdown.
+If no converter is set, a `CommonMarkConverter` is created with options:
+
+- `html_input` = `strip`
+- `allow_unsafe_links` = `false`
+- `max_nesting_level` = `100`
+- `max_delimiters_per_line` = `500`
+
+**Parameters:**
+
+- `$converter` (`League\CommonMark\MarkdownConverter`)
+
+**Returns:**
+
+- (self)
+
+**Example:**
+
+To allow raw HTML in Markdown (only for trusted Markdown):
+
+```php
+use League\CommonMark\CommonMarkConverter;
+
+$veil->setMarkdownConverter(new CommonMarkConverter([
+    'html_input' => 'allow'
+]));
+```
+
+## setHtmlMin
+
+**Description:**
+
+Sets the HtmlMin instance used by [minify](#minify), and when compiled HTML is minified.
+
+Veil uses [HtmlMin](https://github.com/voku/HtmlMin) to minify HTML.
+If no instance is set, an `HtmlMin` instance is created with `doRemoveOmittedHtmlTags` set to `false`.
+
+**Parameters:**
+
+- `$htmlMin` (`voku\helper\HtmlMin`)
+
+**Returns:**
+
+- (self)
+
+**Example:**
+
+```php
+use voku\helper\HtmlMin;
+
+$htmlMin = new HtmlMin();
+$htmlMin->doRemoveOmittedHtmlTags(false);
+$htmlMin->doRemoveOmittedQuotes(false);
+
+$veil->setHtmlMin($htmlMin);
+```
 
 ## inject
 
@@ -473,40 +538,18 @@ try {
 }
 ```
 
-## minify
-
-**Description:**
-
-Minify HTML.
-
-Currently, Veil uses [Tiny Html Minifier](https://github.com/pfaciana/tiny-html-minifier) for this method.
-
-**NOTE:** In some cases, HTML may not minify correctly, so use with caution.
-It is recommended you test this with your HTML and views before using in production.
-
-**Parameters:**
-
-- `$html` (string)
-
-**Returns:**
-
-- (string)
-
-**Example:**
-
-See [markdown](#markdown).
-
 ## markdown
 
 **Description:**
 
-Convert Markdown syntax to HTML.
+Convert Markdown syntax to HTML, using the Markdown converter (see [setMarkdownConverter](#setmarkdownconverter)).
 
-Currently, Veil uses [Parsedown](https://github.com/erusev/parsedown) for this method.
+Exceptions from the converter are caught and ignored, and the original Markdown is returned escaped.
 
 **Parameters:**
 
 - `$markdown` (string)
+- `$minify = false` (bool): Minify compiled HTML? See [minify](#minify) for more info.
 
 **Returns:**
 
@@ -514,7 +557,7 @@ Currently, Veil uses [Parsedown](https://github.com/erusev/parsedown) for this m
 
 **Example:**
 
-Convert a view file containing markdown to minified HTML:
+Convert a view file containing Markdown to minified HTML:
 
 ```php
 try {
@@ -528,5 +571,23 @@ try {
 
 }
 
-echo $veil->minify($veil->markdown($md));
+echo $veil->markdown($md, true);
 ```
+
+## minify
+
+**Description:**
+
+Minify HTML, using the HtmlMin instance (see [setHtmlMin](#sethtmlmin)).
+
+**Parameters:**
+
+- `$html` (string)
+
+**Returns:**
+
+- (string)
+
+**Example:**
+
+See [markdown](#markdown).
