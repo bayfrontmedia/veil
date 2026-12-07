@@ -95,7 +95,7 @@ The following template tags can be used in HTML and view files:
 | <code>{{!parameter.name&#124;&#124;default}}</code> | Replaced with unescaped (raw) value from the `$data` array in dot notation or default value if not existing [* see note](#note) |
 
 #### Note:
-The default value can be either a plaintext string, or another key on the `$data` array in dot notation.
+> The default value can be either a plaintext string, or another key on the `$data` array in dot notation.
 
 File paths, section names and injectable types may contain letters, numbers, `_`, `-` and `.`, 
 and file paths may also contain `/` (including leading `../` segments).
